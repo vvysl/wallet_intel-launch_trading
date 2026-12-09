@@ -19,7 +19,7 @@ setInterval(() => expire(), 30_000);
 
 setInterval(() => {
   console.log(
-    `[stats] новых токенов: ${portalCounters.tokens}, отслеживаем: ${trackedCount()}, ` +
+    `[stats] новых токенов: блокчейн ${chainCounters.tokens} + PumpPortal ${portalCounters.tokens}, отслеживаем: ${trackedCount()}, ` +
       `сделок записано: ${chainCounters.saved}, переподключений: ${chainCounters.reconnects}`,
   );
 }, 60_000);

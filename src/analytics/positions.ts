@@ -1,7 +1,7 @@
 // Общие SQL-фрагменты: позиции кошельков по токенам.
 //
-// fills  — все покупки/продажи + стартовая покупка дева из события create
-//          (её нет в таблице trades, PumpPortal присылает её внутри create).
+// fills  — все покупки/продажи + стартовая покупка дева из события create PumpPortal
+//          (если её не записали сделкой из блокчейна — тогда не дублируем).
 // prices — последняя известная цена токена в SOL за 1 токен (vSol / vTokens кривой).
 //          После миграции с кривой этих полей нет → цена NULL → нереализованный PnL = 0.
 // positions — итог по паре (кошелёк, токен).
@@ -13,9 +13,15 @@ export const POSITIONS_CTE = `
 fills AS (
   SELECT wallet, mint, side, sol_amount, token_amount, ts FROM trades
   UNION ALL
-  SELECT creator, mint, 'buy', initial_buy_sol, initial_buy_tokens, created_at
-  FROM tokens
-  WHERE creator IS NOT NULL AND initial_buy_tokens > 0
+  SELECT t.creator, t.mint, 'buy', t.initial_buy_sol, t.initial_buy_tokens, t.created_at
+  FROM tokens t
+  WHERE t.creator IS NOT NULL AND t.initial_buy_tokens > 0
+    -- не считать дважды, если эта же покупка уже записана сделкой из блокчейна
+    AND NOT EXISTS (
+      SELECT 1 FROM trades r
+      WHERE r.signature = t.signature
+         OR (r.signature > t.signature || ':' AND r.signature < t.signature || ';')
+    )
 ),
 price_points AS (
   SELECT mint, ts, v_sol * 1.0 / NULLIF(v_tokens, 0) AS price

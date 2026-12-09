@@ -3,8 +3,9 @@ import { config } from "../config.js";
 import { insertToken } from "../db/index.js";
 import { track } from "./tracker.js";
 
-// PumpPortal: только события создания токенов (бесплатно).
-// Сделки берём из блокчейна (chain.ts) — подписка на сделки у PumpPortal платная.
+// PumpPortal: только события создания токенов (бесплатно). Дополнительный источник:
+// ловит запуски, пропущенные при обрывах узла, и токены других площадок (bonk).
+// Основной источник запусков и все сделки — блокчейн (chain.ts).
 
 let backoff = 1000;
 export const portalCounters = { tokens: 0 };
@@ -13,7 +14,7 @@ function handle(msg: any) {
   if (msg && typeof msg.message === "string") return console.log("[pumpportal]", msg.message);
   if (!msg || msg.txType !== "create" || !msg.mint) return;
   const now = Date.now();
-  insertToken.run({
+  const r = insertToken.run({
     mint: msg.mint,
     name: msg.name ?? null,
     symbol: msg.symbol ?? null,
@@ -29,7 +30,7 @@ function handle(msg: any) {
     v_tokens: msg.vTokensInBondingCurve ?? null,
     raw: JSON.stringify(msg),
   });
-  portalCounters.tokens++;
+  if (r.changes) portalCounters.tokens++;
   track(msg.mint, now);
 }
 
