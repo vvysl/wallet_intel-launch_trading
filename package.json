@@ -1,0 +1,27 @@
+{
+  "name": "wallet-intel",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Solana wallet intelligence + new token discovery (personal bot)",
+  "scripts": {
+    "watch": "tsx src/index.ts",
+    "typecheck": "tsc --noEmit",
+    "stats": "tsx src/stats.ts",
+    "score": "tsx src/score.ts",
+    "backtest": "tsx src/backtest.ts"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.5",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/ws": "^8.5.12",
+    "tsx": "^4.19.0",
+    "typescript": "^5.6.0"
+  },
+  "engines": {
+    "node": ">=22.5"
+  }
+}
