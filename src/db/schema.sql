@@ -62,3 +62,21 @@ CREATE TABLE IF NOT EXISTS token_risk (
   risk_score         REAL,   -- 0 (чисто) .. 1 (опасно)
   updated_at         INTEGER NOT NULL
 );
+
+-- ===== Архив: итоги позиций по токенам, чьи сделки удалены по сроку хранения =====
+-- Нужен, чтобы оценки кошельков не «забывали» историю после очистки.
+CREATE TABLE IF NOT EXISTS archived_positions (
+  wallet        TEXT NOT NULL,
+  mint          TEXT NOT NULL,
+  buy_sol       REAL,
+  sell_sol      REAL,
+  bought_tokens REAL,
+  net_tokens    REAL,
+  first_buy     INTEGER,
+  created_at    INTEGER,
+  creator       TEXT,
+  pnl_sol       REAL,
+  entry_delay_s REAL,
+  buy_rank      INTEGER,
+  PRIMARY KEY (wallet, mint)
+);

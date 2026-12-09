@@ -5,6 +5,7 @@
 // prices — последняя известная цена токена в SOL за 1 токен (vSol / vTokens кривой).
 //          После миграции с кривой этих полей нет → цена NULL → нереализованный PnL = 0.
 // positions — итог по паре (кошелёк, токен).
+// all_positions — живые позиции + архив (позиции токенов, чьи сделки удалены по сроку).
 
 export const PUMP_SUPPLY = 1_000_000_000;
 
@@ -46,4 +47,13 @@ scored_positions AS (
   FROM positions p
   JOIN tokens t USING (mint)
   LEFT JOIN prices pr USING (mint)
+),
+all_positions AS (
+  SELECT wallet, mint, buy_sol, sell_sol, bought_tokens, net_tokens, first_buy,
+         created_at, creator, pnl_sol, entry_delay_s, buy_rank
+  FROM scored_positions
+  UNION ALL
+  SELECT wallet, mint, buy_sol, sell_sol, bought_tokens, net_tokens, first_buy,
+         created_at, creator, pnl_sol, entry_delay_s, buy_rank
+  FROM archived_positions
 )`;

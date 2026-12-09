@@ -71,7 +71,7 @@ export function recomputeWalletScores(): number {
          SUM(sp.wallet <> sp.creator AND sp.buy_rank <= ${WALLET_RULES.earlyRank}) AS early_entries,
          (SELECT COUNT(*) FROM tokens t WHERE t.creator = sp.wallet) AS created_tokens,
          COUNT(*) * 1.0 / (SELECT COUNT(*) FROM tokens)            AS coverage
-       FROM scored_positions sp
+       FROM all_positions sp
        GROUP BY sp.wallet`,
     )
     .all() as Row[];
