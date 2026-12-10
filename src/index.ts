@@ -1,8 +1,8 @@
+import { fork } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { startPumpPortal, portalCounters } from "./ingest/pumpportal.js";
 import { startChain, chainCounters } from "./ingest/chain.js";
 import { expire, restore, trackedCount } from "./ingest/tracker.js";
-import { recomputeAll } from "./analytics/index.js";
-import { applyRetention } from "./db/retention.js";
 import { config } from "./config.js";
 
 console.log("wallet-intel: наблюдатель запущен (Ctrl+C для остановки)");
@@ -24,24 +24,15 @@ setInterval(() => {
   );
 }, 60_000);
 
-// Пересчёт оценок кошельков и риска токенов
+// Пересчёт оценок и очистка старых сделок — отдельным процессом,
+// чтобы долгий расчёт не останавливал приём данных.
+let recomputing = false;
 setInterval(() => {
-  try {
-    const r = recomputeAll();
-    console.log(`[score] кошельков: ${r.wallets}, токенов: ${r.tokens} (${r.ms} мс)`);
-  } catch (e) {
-    console.error("[score] ошибка:", e);
-  }
-}, 10 * 60_000);
-
-// Очистка старых сделок: при запуске и раз в сутки
-const cleanup = () => {
-  try {
-    const r = applyRetention();
-    if (r.trades) console.log(`[retention] удалено сделок: ${r.trades} (токенов: ${r.tokens}), итоги в архиве`);
-  } catch (e) {
-    console.error("[retention] ошибка:", e);
-  }
-};
-cleanup();
-setInterval(cleanup, 24 * 3_600_000);
+  if (recomputing) return;
+  recomputing = true;
+  const child = fork(fileURLToPath(new URL("./recompute.ts", import.meta.url)));
+  child.on("exit", (code) => {
+    recomputing = false;
+    if (code) console.error(`[score] пересчёт завершился с кодом ${code}`);
+  });
+}, config.recomputeMinutes * 60_000);

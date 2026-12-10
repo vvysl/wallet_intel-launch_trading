@@ -60,14 +60,15 @@ function flush() {
   if (!queue.length) return;
   const batch = queue;
   queue = [];
-  db.exec("BEGIN");
   try {
+    db.exec("BEGIN IMMEDIATE");
     for (const r of batch) insertTrade.run(r);
     db.exec("COMMIT");
     chainCounters.saved += batch.length;
   } catch (e) {
-    db.exec("ROLLBACK");
-    console.error("[chain] db error:", e);
+    if (db.isTransaction) db.exec("ROLLBACK");
+    queue = batch.concat(queue); // не теряем пачку: запишем в следующий раз
+    console.error("[chain] db error (повторю):", (e as Error).message);
   }
 }
 

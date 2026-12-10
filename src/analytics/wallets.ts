@@ -1,9 +1,10 @@
 import { db } from "../db/index.js";
+import { transaction } from "../db/tx.js";
 import { POSITIONS_CTE } from "./positions.js";
 
 // Пороги — первая версия, подкручиваем по мере накопления данных и бэктеста.
 export const WALLET_RULES = {
-  minTokensForScore: 3, // меньше — оценке нельзя верить
+  minTokensForScore: 3, // меньше — оценке нельзя верить, такие кошельки не оцениваем
   smartMinTokens: 10,
   // Кошелёк, зашедший в слишком большую долю всех токенов, — бот «покупаю всё подряд»
   botMinTokens: 10,
@@ -57,48 +58,75 @@ export function scoreWallet(r: Row) {
   return { winRate, score, label };
 }
 
+// Сводка по кошелькам из набора позиций. Свои токены дева не учитываются во времени входа:
+// там он всегда «мгновенный».
+export const aggregatePositions = (source: string) => `
+  SELECT wallet,
+    COUNT(*)          AS tokens,
+    SUM(pnl_sol > 0)  AS wins,
+    SUM(pnl_sol)      AS pnl_sol,
+    SUM(buy_sol)      AS invested_sol,
+    TOTAL(CASE WHEN wallet IS NOT creator THEN MAX(entry_delay_s, 0) END) AS delay_sum,
+    COUNT(CASE WHEN wallet IS NOT creator THEN entry_delay_s END)         AS delay_n,
+    TOTAL(wallet IS NOT creator AND buy_rank <= ${WALLET_RULES.earlyRank}) AS early_entries
+  FROM ${source}
+  GROUP BY wallet`;
+
+// Оцениваем только кошельки, у которых что-то могло измениться: торговавшие в живых токенах
+// (temp.scope) и те, чьи позиции только что ушли в архив (temp.touched).
+// Итог = накопленные суммы по завершённым токенам (wallet_totals) + живые позиции.
 export function recomputeWalletScores(): number {
+  db.exec(`
+    CREATE TEMP TABLE IF NOT EXISTS touched (wallet TEXT PRIMARY KEY);
+    DROP TABLE IF EXISTS temp.live;
+  `);
+  db.exec(`
+    CREATE TEMP TABLE live AS
+    WITH ${POSITIONS_CTE} ${aggregatePositions("scored_positions")};
+    CREATE UNIQUE INDEX temp.idx_live ON live(wallet);
+    INSERT OR IGNORE INTO temp.touched SELECT wallet FROM temp.live;
+  `);
+
+  const { total } = db.prepare("SELECT COUNT(*) AS total FROM tokens").get() as { total: number };
   const rows = db
     .prepare(
-      `WITH ${POSITIONS_CTE}
-       SELECT sp.wallet,
-         COUNT(*)                                   AS tokens,
-         SUM(sp.pnl_sol > 0)                        AS wins,
-         SUM(sp.pnl_sol)                            AS pnl_sol,
-         SUM(sp.buy_sol)                            AS invested_sol,
-         -- свои токены дева не считаем: там вход всегда «мгновенный»
-         AVG(CASE WHEN sp.wallet <> sp.creator THEN MAX(sp.entry_delay_s, 0) END) AS avg_entry_delay_s,
-         SUM(sp.wallet <> sp.creator AND sp.buy_rank <= ${WALLET_RULES.earlyRank}) AS early_entries,
-         (SELECT COUNT(*) FROM tokens t WHERE t.creator = sp.wallet) AS created_tokens,
-         COUNT(*) * 1.0 / (SELECT COUNT(*) FROM tokens)            AS coverage
-       FROM all_positions sp
-       GROUP BY sp.wallet`,
+      `WITH merged AS (
+         SELECT w.wallet,
+           COALESCE(a.tokens, 0)        + COALESCE(l.tokens, 0)        AS tokens,
+           COALESCE(a.wins, 0)          + COALESCE(l.wins, 0)          AS wins,
+           COALESCE(a.pnl_sol, 0)       + COALESCE(l.pnl_sol, 0)       AS pnl_sol,
+           COALESCE(a.invested_sol, 0)  + COALESCE(l.invested_sol, 0)  AS invested_sol,
+           COALESCE(a.delay_sum, 0)     + COALESCE(l.delay_sum, 0)     AS delay_sum,
+           COALESCE(a.delay_n, 0)       + COALESCE(l.delay_n, 0)       AS delay_n,
+           COALESCE(a.early_entries, 0) + COALESCE(l.early_entries, 0) AS early_entries
+         FROM temp.touched w
+         LEFT JOIN wallet_totals a ON a.wallet = w.wallet
+         LEFT JOIN temp.live l     ON l.wallet = w.wallet
+       )
+       SELECT wallet, tokens, wins, pnl_sol, invested_sol, early_entries,
+         delay_sum / NULLIF(delay_n, 0) AS avg_entry_delay_s,
+         (SELECT COUNT(*) FROM tokens t WHERE t.creator = merged.wallet) AS created_tokens,
+         tokens * 1.0 / ? AS coverage
+       FROM merged WHERE tokens >= ${WALLET_RULES.minTokensForScore}`,
     )
-    .all() as Row[];
+    .all(Math.max(total, 1)) as Row[];
 
   const upsert = db.prepare(`
-    INSERT INTO wallet_scores (wallet, tokens, wins, win_rate, pnl_sol, invested_sol,
+    INSERT OR REPLACE INTO wallet_scores (wallet, tokens, wins, win_rate, pnl_sol, invested_sol,
       avg_entry_delay_s, early_entries, created_tokens, coverage, label, score, updated_at)
     VALUES (@wallet, @tokens, @wins, @win_rate, @pnl_sol, @invested_sol,
-      @avg_entry_delay_s, @early_entries, @created_tokens, @coverage, @label, @score, @updated_at)
-    ON CONFLICT(wallet) DO UPDATE SET
-      tokens=excluded.tokens, wins=excluded.wins, win_rate=excluded.win_rate,
-      pnl_sol=excluded.pnl_sol, invested_sol=excluded.invested_sol,
-      avg_entry_delay_s=excluded.avg_entry_delay_s, early_entries=excluded.early_entries,
-      created_tokens=excluded.created_tokens, coverage=excluded.coverage, label=excluded.label,
-      score=excluded.score, updated_at=excluded.updated_at`);
+      @avg_entry_delay_s, @early_entries, @created_tokens, @coverage, @label, @score, @updated_at)`);
 
+  // небольшими порциями, чтобы наблюдатель мог писать сделки между ними
   const now = Date.now();
-  db.exec("BEGIN");
-  try {
-    for (const r of rows) {
-      const { winRate, score, label } = scoreWallet(r);
-      upsert.run({ ...r, win_rate: winRate, score, label, updated_at: now });
-    }
-    db.exec("COMMIT");
-  } catch (e) {
-    db.exec("ROLLBACK");
-    throw e;
+  for (let i = 0; i < rows.length; i += 2000) {
+    transaction(() => {
+      for (const r of rows.slice(i, i + 2000)) {
+        const { winRate, score, label } = scoreWallet(r);
+        upsert.run({ ...r, win_rate: winRate, score, label, updated_at: now });
+      }
+    });
   }
+  db.exec("DELETE FROM temp.touched; DROP TABLE temp.live;");
   return rows.length;
 }

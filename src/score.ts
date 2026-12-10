@@ -1,13 +1,19 @@
 import { db } from "./db/index.js";
 import { recomputeAll } from "./analytics/index.js";
 
-const r = recomputeAll();
-console.log(`Пересчитано: кошельков ${r.wallets}, токенов ${r.tokens} за ${r.ms} мс\n`);
+// Наблюдатель сам пересчитывает каждые 10 минут; считаем здесь только если оценки устарели.
+const last = (db.prepare("SELECT MAX(updated_at) AS t FROM token_risk").get() as { t: number | null }).t ?? 0;
+if (process.argv.includes("--force") || Date.now() - last > 15 * 60_000) {
+  const r = recomputeAll();
+  console.log(`Пересчитано: кошельков ${r.wallets}, живых токенов ${r.tokens}, в архив ${r.finalized} за ${r.ms} мс\n`);
+} else {
+  console.log(`Оценки посчитаны ${Math.round((Date.now() - last) / 60_000)} мин назад (пересчитать: npm run score -- --force)\n`);
+}
 
 const short = (s: string) => `${s.slice(0, 4)}…${s.slice(-4)}`;
 const n = (x: number | null, d = 2) => (x === null ? "-" : Number(x.toFixed(d)));
 
-console.log("Метки кошельков:");
+console.log("Метки кошельков (оцениваются только торговавшие в 3+ токенах):");
 console.table(
   db.prepare(`SELECT label, COUNT(*) AS wallets FROM wallet_scores GROUP BY label ORDER BY wallets DESC`).all(),
 );

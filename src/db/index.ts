@@ -10,6 +10,9 @@ export const db = new DatabaseSync(config.dbPath);
 db.exec("PRAGMA journal_mode = WAL");
 // наблюдатель и пересчёт оценок могут писать одновременно
 db.exec("PRAGMA busy_timeout = 5000");
+db.exec("PRAGMA synchronous = NORMAL"); // безопасно в WAL, заметно быстрее на потоке записи
+db.exec("PRAGMA cache_size = -131072"); // 128 МБ кэша: на большой базе расчёты в разы меньше читают с диска
+db.exec("PRAGMA temp_store = MEMORY");
 db.exec(
   readFileSync(
     fileURLToPath(new URL("./schema.sql", import.meta.url)),
@@ -29,21 +32,47 @@ addColumn("tokens", "v_tokens", "REAL");
 addColumn("trades", "v_sol", "REAL");
 addColumn("trades", "v_tokens", "REAL");
 
-// Переносим нужные поля из старого JSON в колонки и выбрасываем JSON сделок.
-// После первого раза запросы ничего не находят и почти ничего не стоят.
+addColumn("tokens", "finalized", "INTEGER NOT NULL DEFAULT 0"); // 0 живой, 1 в архиве, 2 сделки удалены
 db.exec(`
-  UPDATE tokens SET
-    initial_buy_tokens = json_extract(raw, '$.initialBuy'),
-    v_sol    = json_extract(raw, '$.vSolInBondingCurve'),
-    v_tokens = json_extract(raw, '$.vTokensInBondingCurve')
-  WHERE raw IS NOT NULL AND initial_buy_tokens IS NULL AND v_sol IS NULL;
-
-  UPDATE trades SET
-    v_sol    = json_extract(raw, '$.vSolInBondingCurve'),
-    v_tokens = json_extract(raw, '$.vTokensInBondingCurve'),
-    raw = NULL
-  WHERE raw IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS idx_tokens_creator   ON tokens(creator, created_at);
+  CREATE INDEX IF NOT EXISTS idx_tokens_finalized ON tokens(finalized, created_at);
 `);
+
+// Разовые переносы данных (дорогие на большой базе, поэтому по номеру версии).
+const version = () => (db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version;
+if (version() < 1) {
+  db.exec("BEGIN IMMEDIATE");
+  if (version() < 1) {
+    db.exec(`
+      -- нужные поля из старого JSON в колонки, JSON сделок выбрасываем
+      UPDATE tokens SET
+        initial_buy_tokens = json_extract(raw, '$.initialBuy'),
+        v_sol    = json_extract(raw, '$.vSolInBondingCurve'),
+        v_tokens = json_extract(raw, '$.vTokensInBondingCurve')
+      WHERE raw IS NOT NULL AND initial_buy_tokens IS NULL AND v_sol IS NULL;
+      UPDATE trades SET
+        v_sol    = json_extract(raw, '$.vSolInBondingCurve'),
+        v_tokens = json_extract(raw, '$.vTokensInBondingCurve'),
+        raw = NULL
+      WHERE raw IS NOT NULL;
+
+      -- индекс больше не нужен: расчёты идут по токенам
+      DROP INDEX IF EXISTS idx_trades_wallet;
+      -- кошельки с 1–2 токенами больше не храним в оценках
+      DELETE FROM wallet_scores WHERE tokens < 3;
+      -- уже заархивированные позиции переносим в накопленные суммы
+      UPDATE tokens SET finalized = 2 WHERE mint IN (SELECT mint FROM archived_positions);
+      INSERT OR IGNORE INTO wallet_totals
+        SELECT wallet, COUNT(*), SUM(pnl_sol > 0), SUM(pnl_sol), SUM(buy_sol),
+          TOTAL(CASE WHEN wallet IS NOT creator THEN MAX(entry_delay_s, 0) END),
+          COUNT(CASE WHEN wallet IS NOT creator THEN entry_delay_s END),
+          TOTAL(wallet IS NOT creator AND buy_rank <= 10)
+        FROM archived_positions GROUP BY wallet;
+      PRAGMA user_version = 1;
+    `);
+  }
+  db.exec("COMMIT");
+}
 
 export const insertToken = db.prepare(`
   INSERT OR IGNORE INTO tokens

@@ -29,7 +29,7 @@ CREATE TABLE IF NOT EXISTS trades (
   raw           TEXT                  -- устарело: больше не пишется (экономия места)
 );
 CREATE INDEX IF NOT EXISTS idx_trades_mint   ON trades(mint, ts);
-CREATE INDEX IF NOT EXISTS idx_trades_wallet ON trades(wallet, ts);
+CREATE INDEX IF NOT EXISTS idx_trades_ts     ON trades(ts);          -- для симулятора
 
 -- ===== Фаза 2: оценки (пересчитываются целиком, это производные данные) =====
 CREATE TABLE IF NOT EXISTS wallet_scores (
@@ -63,8 +63,8 @@ CREATE TABLE IF NOT EXISTS token_risk (
   updated_at         INTEGER NOT NULL
 );
 
--- ===== Архив: итоги позиций по токенам, чьи сделки удалены по сроку хранения =====
--- Нужен, чтобы оценки кошельков не «забывали» историю после очистки.
+-- ===== Архив: итоги позиций по завершённым токенам =====
+-- Переживает удаление сделок по сроку хранения.
 CREATE TABLE IF NOT EXISTS archived_positions (
   wallet        TEXT NOT NULL,
   mint          TEXT NOT NULL,
@@ -79,4 +79,16 @@ CREATE TABLE IF NOT EXISTS archived_positions (
   entry_delay_s REAL,
   buy_rank      INTEGER,
   PRIMARY KEY (wallet, mint)
+);
+
+-- Накопленные суммы по кошельку из завершённых токенов (чтобы не пересчитывать всю историю).
+CREATE TABLE IF NOT EXISTS wallet_totals (
+  wallet        TEXT PRIMARY KEY,
+  tokens        INTEGER NOT NULL,
+  wins          INTEGER NOT NULL,
+  pnl_sol       REAL NOT NULL,
+  invested_sol  REAL NOT NULL,
+  delay_sum     REAL NOT NULL,   -- сумма задержек входа (без своих токенов)
+  delay_n       INTEGER NOT NULL,
+  early_entries INTEGER NOT NULL
 );

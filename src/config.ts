@@ -17,6 +17,9 @@ export const config = {
   trackIdleMinutes: num(process.env.TRACK_IDLE_MINUTES, 10),
   trackMaxHours: num(process.env.TRACK_MAX_HOURS, 6),
 
+  // Как часто пересчитывать оценки (отдельным процессом)
+  recomputeMinutes: num(process.env.RECOMPUTE_MINUTES, 10),
+
   // Сделки старше стольких дней удаляются (оценки кошельков остаются)
   retentionDays: num(process.env.RETENTION_DAYS, 30),
 };
