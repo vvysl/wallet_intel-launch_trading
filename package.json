@@ -9,7 +9,8 @@
     "typecheck": "tsc --noEmit",
     "stats": "tsx src/stats.ts",
     "score": "tsx src/score.ts",
-    "backtest": "tsx src/backtest.ts"
+    "backtest": "tsx src/backtest.ts",
+    "risk": "tsx src/risk-check.ts"
   },
   "dependencies": {
     "bs58": "^6.0.0",

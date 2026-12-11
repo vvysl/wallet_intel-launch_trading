@@ -8,8 +8,8 @@
 //   npm run backtest -- --days 7     последние 7 дней
 //   npm run backtest -- --delay 0.5  задержка, для которой печатается общая таблица (по умолчанию 1 с)
 //   npm run backtest -- --split 0.5  доля периода на подбор (по умолчанию 0.6)
-import { PUMP_SUPPLY } from "./analytics/positions.js";
-import { evaluateToken, TOKEN_RULES } from "./analytics/tokens.js";
+import { riskFlags } from "./analytics/risk-now.js";
+import { TOKEN_RULES } from "./analytics/tokens.js";
 import { config } from "./config.js";
 import { db } from "./db/index.js";
 
@@ -196,29 +196,6 @@ function isSlow(id: string) {
   return w.sells >= 3 && w.slowSells / w.sells >= ASSUME.slowShare;
 }
 
-// Те же флаги риска, что и в оценке токенов, но по состоянию на момент сигнала.
-function isClean(mintId: string, m: Mint) {
-  const dev = m.positions.get(m.creator);
-  const devBought = Math.max(dev?.bought ?? 0, m.devInitialTokens);
-  const devSold = dev ? Math.max(devBought - dev.held, 0) : 0;
-  let first10 = 0, seen = 0;
-  for (const [wid, p] of m.positions) {
-    if (wid === m.creator || p.buy <= 0) continue;
-    first10 += p.bought;
-    if (++seen === 10) break;
-  }
-  return !evaluateToken({
-    mint: mintId,
-    dev_buy_pct: (devBought * 100) / PUMP_SUPPLY,
-    dev_sold_pct: devBought > 0 ? (devSold * 100) / devBought : 0,
-    dev_prev_tokens: m.devPrevTokens,
-    sniper_pct: (m.sniperTokens * 100) / PUMP_SUPPLY,
-    top10_pct: (first10 * 100) / PUMP_SUPPLY,
-    smart_buyers: 0,
-    buyers: seen,
-  }).flags.length;
-}
-
 const range = db.prepare("SELECT MAX(ts) AS t FROM trades").get() as { t: number | null };
 if (!range.t) {
   console.log("Сделок в базе пока нет — сначала запустите наблюдатель (npm run watch).");
@@ -245,12 +222,12 @@ function onNewBuyer(mintId: string, m: Mint, id: string, ts: number) {
   signal(m, "any", id, ts);
   if (aged) {
     signal(m, "any15", id, ts);
-    if (!m.signalled.has("clean15") && isClean(mintId, m)) signal(m, "clean15", id, ts);
+    if (!m.signalled.has("clean15") && !riskFlags(mintId, m).length) signal(m, "clean15", id, ts);
   }
   if (!isGood(id)) return;
   signal(m, "good", id, ts);
   if (isSlow(id)) signal(m, "slow", id, ts);
-  if (!m.signalled.has("good_clean") && isClean(mintId, m)) signal(m, "good_clean", id, ts);
+  if (!m.signalled.has("good_clean") && !riskFlags(mintId, m).length) signal(m, "good_clean", id, ts);
   m.goodBuys.push(ts);
   const recent = m.goodBuys.filter((t) => ts - t <= ASSUME.consensusS * 1000).length;
   if (recent >= 2) signal(m, "good2", id, ts);
