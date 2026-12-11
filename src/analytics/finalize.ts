@@ -3,7 +3,7 @@ import { db } from "../db/index.js";
 import { setScope, transaction } from "../db/tx.js";
 import { POSITIONS_CTE } from "./positions.js";
 import { queryTokenRisk, saveTokenRisk } from "./tokens.js";
-import { aggregatePositions } from "./wallets.js";
+import { aggregatePositions, regularOnly } from "./wallets.js";
 
 // Токен, за которым слежка точно закончена, считается один раз и навсегда:
 // позиции уходят в archived_positions, суммы по кошелькам — в wallet_totals.
@@ -35,7 +35,7 @@ export function finalizeTokens(now = Date.now()): number {
         INSERT OR IGNORE INTO temp.touched SELECT wallet FROM temp.closing;
 
         INSERT INTO wallet_totals (wallet, tokens, wins, pnl_sol, invested_sol, delay_sum, delay_n, early_entries)
-        SELECT * FROM (${aggregatePositions("temp.closing")}) WHERE true
+        SELECT * FROM (${aggregatePositions(regularOnly("temp.closing"))}) WHERE true
         ON CONFLICT(wallet) DO UPDATE SET
           tokens = tokens + excluded.tokens, wins = wins + excluded.wins,
           pnl_sol = pnl_sol + excluded.pnl_sol, invested_sol = invested_sol + excluded.invested_sol,

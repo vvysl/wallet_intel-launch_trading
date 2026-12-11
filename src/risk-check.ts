@@ -5,9 +5,10 @@
 //   npm run risk -- --days 7          за другой период (по умолчанию 7 дней)
 //   npm run risk -- --horizon 10      исход за другое число минут
 //   npm run risk -- --min-buyers 10   только токены, где к проверке столько покупателей
+//   npm run risk -- --mayhem          только mayhem-токены (по умолчанию только обычные)
 import { riskFlags, type LiveToken } from "./analytics/risk-now.js";
 import { TOKEN_RULES } from "./analytics/tokens.js";
-import { db } from "./db/index.js";
+import { db, markMayhem } from "./db/index.js";
 
 const arg = (name: string, fallback: number) => {
   const i = process.argv.indexOf(`--${name}`);
@@ -16,6 +17,7 @@ const arg = (name: string, fallback: number) => {
 const days = arg("days", 7);
 const horizonMin = arg("horizon", 30);
 const minBuyers = arg("min-buyers", 5);
+const mayhem = process.argv.includes("--mayhem") ? 1 : 0;
 const CHECK_AGES_S = [30, 300];
 const GAP_MS = 60_000; // тишина по всем токенам дольше этого — дыра в записи
 // SOL в кривой в момент проверки: у только что созданного токена 30.
@@ -36,9 +38,10 @@ type Token = LiveToken & {
 };
 type Outcome = { vsol: number; flags: string[]; change: number; peak: number };
 
-type TokenRow = { mint: string; creator: string; created_at: number; v_sol: number | null; v_tokens: number | null; initial_buy_tokens: number | null };
+type TokenRow = { mint: string; creator: string; created_at: number; v_sol: number | null; v_tokens: number | null; initial_buy_tokens: number | null; mayhem: number };
 type TradeRow = { mint: string; wallet: string; side: string; sol: number; tok: number; v_sol: number | null; v_tokens: number | null; ts: number };
 
+markMayhem();
 const last = (db.prepare("SELECT MAX(ts) AS t FROM trades").get() as { t: number | null }).t;
 if (!last) {
   console.log("Сделок в базе пока нет — сначала запустите наблюдатель (npm run watch).");
@@ -58,7 +61,7 @@ function collect(ageS: number) {
 
   const tokenRows = db
     .prepare(
-      `SELECT mint, creator, created_at, v_sol, v_tokens, initial_buy_tokens FROM tokens
+      `SELECT mint, creator, created_at, v_sol, v_tokens, initial_buy_tokens, mayhem FROM tokens
        WHERE created_at >= ? ORDER BY created_at`,
     )
     .iterate(since) as IterableIterator<TokenRow>;
@@ -69,6 +72,8 @@ function collect(ageS: number) {
       const r = nextToken.value;
       const devPrevTokens = creators.get(r.creator) ?? 0;
       creators.set(r.creator, devPrevTokens + 1);
+      nextToken = tokenRows.next();
+      if (r.mayhem !== mayhem) continue;
       const token: Token = {
         mint: r.mint,
         creator: r.creator,
@@ -84,7 +89,6 @@ function collect(ageS: number) {
       tokens.set(r.mint, token);
       toCheck.push(token);
       toFinish.push(token);
-      nextToken = tokenRows.next();
     }
   };
 
@@ -164,6 +168,7 @@ function summary(rows: Outcome[]) {
 }
 
 console.log(`Данные: ${((last - first) / 3_600_000).toFixed(2)} ч. Исход — за ${horizonMin} мин после проверки.`);
+console.log(`Токены: ${mayhem ? "только mayhem" : "только обычные (без mayhem)"}`);
 console.log(`Берутся токены с ${minBuyers}+ покупателями к моменту проверки.`);
 
 for (const ageS of CHECK_AGES_S) {

@@ -8,10 +8,11 @@
 //   npm run backtest -- --days 7     последние 7 дней
 //   npm run backtest -- --delay 0.5  задержка, для которой печатается общая таблица (по умолчанию 1 с)
 //   npm run backtest -- --split 0.5  доля периода на подбор (по умолчанию 0.6)
+//   npm run backtest -- --mayhem     только mayhem-токены (по умолчанию только обычные)
 import { riskFlags } from "./analytics/risk-now.js";
 import { TOKEN_RULES } from "./analytics/tokens.js";
 import { config } from "./config.js";
-import { db } from "./db/index.js";
+import { db, markMayhem } from "./db/index.js";
 
 const ASSUME = {
   sizeSol: 0.1,       // размер нашей позиции
@@ -56,6 +57,7 @@ const arg = (name: string, fallback: number) => {
 const days = arg("days", 3);
 const mainDelay = arg("delay", 1);
 const split = arg("split", 0.6);
+const mayhem = process.argv.includes("--mayhem") ? 1 : 0;
 if (!DELAYS.includes(mainDelay)) {
   console.log(`--delay: одно из ${DELAYS.join(", ")}`);
   process.exit(1);
@@ -196,6 +198,7 @@ function isSlow(id: string) {
   return w.sells >= 3 && w.slowSells / w.sells >= ASSUME.slowShare;
 }
 
+markMayhem();
 const range = db.prepare("SELECT MAX(ts) AS t FROM trades").get() as { t: number | null };
 if (!range.t) {
   console.log("Сделок в базе пока нет — сначала запустите наблюдатель (npm run watch).");
@@ -236,10 +239,10 @@ function onNewBuyer(mintId: string, m: Mint, id: string, ts: number) {
 
 const tokenRows = db
   .prepare(
-    `SELECT mint, creator, created_at, v_sol, v_tokens, initial_buy_tokens FROM tokens
+    `SELECT mint, creator, created_at, v_sol, v_tokens, initial_buy_tokens, mayhem FROM tokens
      WHERE created_at >= ? ORDER BY created_at`,
   )
-  .iterate(since) as IterableIterator<{ mint: string; creator: string; created_at: number; v_sol: number | null; v_tokens: number | null; initial_buy_tokens: number | null }>;
+  .iterate(since) as IterableIterator<{ mint: string; creator: string; created_at: number; v_sol: number | null; v_tokens: number | null; initial_buy_tokens: number | null; mayhem: number }>;
 let nextToken = tokenRows.next();
 
 const addTokensUntil = (ts: number) => {
@@ -247,6 +250,8 @@ const addTokensUntil = (ts: number) => {
     const t = nextToken.value;
     const devPrevTokens = creators.get(t.creator) ?? 0;
     creators.set(t.creator, devPrevTokens + 1);
+    nextToken = tokenRows.next();
+    if (t.mayhem !== mayhem) continue; // сделки другого вида пропустятся: токена нет в mints
     mints.set(t.mint, {
       creator: t.creator,
       createdAt: t.created_at,
@@ -260,7 +265,6 @@ const addTokensUntil = (ts: number) => {
       goodBuys: [],
     });
     createdCount++;
-    nextToken = tokenRows.next();
   }
 };
 
@@ -276,13 +280,13 @@ let count = 0, nextSweep = 0;
 
 for (const t of trades) {
   addTokensUntil(t.ts);
-  count++;
   if (t.ts >= nextSweep) {
     for (const [id, m] of mints) if (t.ts - m.createdAt > windowMs) close(id, m);
     nextSweep = t.ts + 10 * 60_000;
   }
   const m = mints.get(t.mint);
-  if (!m) continue; // токен создан до начала окна
+  if (!m) continue; // токен создан до начала окна или не того вида
+  count++;
 
   settle(m, t.ts); // сначала всё, что должно было исполниться до этой сделки
 
@@ -344,6 +348,7 @@ const variants = ENTRIES.flatMap((entry) =>
 );
 
 const hours = (ms: number) => (ms / 3_600_000).toFixed(2);
+console.log(`Токены: ${mayhem ? "только mayhem" : "только обычные (без mayhem)"}`);
 console.log(`Данные: ${hours(last - first)} ч, токенов ${createdCount}, сделок ${count}`);
 console.log(`Подбор: первые ${hours(splitTs - first)} ч, проверка: остальные ${hours(last - splitTs)} ч`);
 console.log("Сигналов:", ENTRIES.map((e) => `${e.title} — ${signals.get(e.id) ?? 0}`).join("; "));

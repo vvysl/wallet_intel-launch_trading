@@ -33,10 +33,27 @@ addColumn("trades", "v_sol", "REAL");
 addColumn("trades", "v_tokens", "REAL");
 
 addColumn("tokens", "finalized", "INTEGER NOT NULL DEFAULT 0"); // 0 живой, 1 в архиве, 2 сделки удалены
+addColumn("tokens", "mayhem", "INTEGER NOT NULL DEFAULT 0"); // 1 — кривая меняется не только сделками
 db.exec(`
   CREATE INDEX IF NOT EXISTS idx_tokens_creator   ON tokens(creator, created_at);
   CREATE INDEX IF NOT EXISTS idx_tokens_finalized ON tokens(finalized, created_at);
 `);
+
+// Режим mayhem: программа pump.fun двигает резервы кривой и без сделок, поэтому такие токены
+// считаются отдельно. У обычного токена v_sol * v_tokens постоянно (30 SOL * 1.073 млрд),
+// а SOL в кривой не меньше 30; любое отклонение хотя бы в одной сделке — это mayhem.
+const MAYHEM_TRADE = `
+  r.v_sol IS NOT NULL AND r.v_tokens IS NOT NULL
+  AND (r.v_sol < 29.9 OR ABS(r.v_sol * r.v_tokens / 32.19e9 - 1) > 0.001)`;
+
+// Помечаем ещё не заархивированные токены (архивные помечены раньше).
+export function markMayhem() {
+  db.exec(`
+    UPDATE tokens SET mayhem = 1
+    WHERE finalized = 0 AND mayhem = 0
+      AND EXISTS (SELECT 1 FROM trades r WHERE r.mint = tokens.mint AND ${MAYHEM_TRADE})
+  `);
+}
 
 // Разовые переносы данных (дорогие на большой базе, поэтому по номеру версии).
 const version = () => (db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version;
@@ -69,6 +86,30 @@ if (version() < 1) {
           TOTAL(wallet IS NOT creator AND buy_rank <= 10)
         FROM archived_positions GROUP BY wallet;
       PRAGMA user_version = 1;
+    `);
+  }
+  db.exec("COMMIT");
+}
+if (version() < 2) {
+  db.exec("BEGIN IMMEDIATE");
+  if (version() < 2) {
+    // Оценки кошельков были посчитаны вместе с mayhem-токенами — собираем их заново.
+    // Следующий пересчёт заново пройдёт все токены, чьи сделки ещё в базе.
+    db.exec(`
+      UPDATE tokens SET mayhem = 1 WHERE mint IN (SELECT DISTINCT r.mint FROM trades r WHERE ${MAYHEM_TRADE});
+      DELETE FROM wallet_scores;
+      DELETE FROM wallet_totals;
+      DELETE FROM archived_positions WHERE mint IN (SELECT mint FROM tokens WHERE finalized = 1);
+      UPDATE tokens SET finalized = 0 WHERE finalized = 1;
+      INSERT INTO wallet_totals
+        SELECT wallet, COUNT(*), SUM(pnl_sol > 0), SUM(pnl_sol), SUM(buy_sol),
+          TOTAL(CASE WHEN wallet IS NOT creator THEN MAX(entry_delay_s, 0) END),
+          COUNT(CASE WHEN wallet IS NOT creator THEN entry_delay_s END),
+          TOTAL(wallet IS NOT creator AND buy_rank <= 10)
+        FROM archived_positions
+        WHERE mint NOT IN (SELECT mint FROM tokens WHERE mayhem = 1)
+        GROUP BY wallet;
+      PRAGMA user_version = 2;
     `);
   }
   db.exec("COMMIT");

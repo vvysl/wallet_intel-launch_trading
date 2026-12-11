@@ -58,6 +58,10 @@ export function scoreWallet(r: Row) {
   return { winRate, score, label };
 }
 
+// Позиции только по обычным токенам: в mayhem цена скачет без сделок, и PnL там не показывает умение.
+export const regularOnly = (source: string) =>
+  `(SELECT * FROM ${source} WHERE mint NOT IN (SELECT mint FROM tokens WHERE mayhem = 1))`;
+
 // Сводка по кошелькам из набора позиций. Свои токены дева не учитываются во времени входа:
 // там он всегда «мгновенный».
 export const aggregatePositions = (source: string) => `
@@ -82,12 +86,12 @@ export function recomputeWalletScores(): number {
   `);
   db.exec(`
     CREATE TEMP TABLE live AS
-    WITH ${POSITIONS_CTE} ${aggregatePositions("scored_positions")};
+    WITH ${POSITIONS_CTE} ${aggregatePositions(regularOnly("scored_positions"))};
     CREATE UNIQUE INDEX temp.idx_live ON live(wallet);
     INSERT OR IGNORE INTO temp.touched SELECT wallet FROM temp.live;
   `);
 
-  const { total } = db.prepare("SELECT COUNT(*) AS total FROM tokens").get() as { total: number };
+  const { total } = db.prepare("SELECT COUNT(*) AS total FROM tokens WHERE mayhem = 0").get() as { total: number };
   const rows = db
     .prepare(
       `WITH merged AS (
